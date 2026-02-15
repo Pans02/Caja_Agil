@@ -17,49 +17,60 @@ function promisifyDb(db) {
   };
 }
 
+// ==================== SINÓNIMOS DE COMANDOS ====================
+const SINONIMOS_AGREGAR = [
+  'agregar', 'agrega', 'agréga', 'agrégame',
+  'dame', 'damelo', 'dámelo', 'deme',
+  'ponme', 'poner', 'pónme',
+  'coloca', 'colócame', 'colocame',
+  'trae', 'traeme', 'tráeme',
+  'vende', 'vender', 'vendeme', 'vándeme',
+  'necesito', 'quiero', 'quisiera', 'necesitaría'
+];
+
+// Palabras relacionadas a unidades que se deben remover
+const PALABRAS_UNIDAD = [
+  'litro', 'litros', 'lts', 'lt', 'l',
+  'mililitro', 'mililitros', 'ml',
+  'gramo', 'gramos', 'gr', 'grs', 'g',
+  'kilo', 'kilos', 'kg',
+  'unidad', 'unidades', 'un', 'una'
+];
+
 // ==================== BÚSQUEDA DE PRODUCTO BASE ====================
-/**
- * Busca un producto por su nombre base (sin considerar variantes)
- * @param {string} nombreBuscar - Nombre del producto a buscar
- * @returns {Promise<Object|null>} - Producto base encontrado o null
- */
 async function buscarProductoBase(nombreBuscar) {
   const dbAsync = promisifyDb(db);
   
-  console.log(`🔍 Buscando producto base: '${nombreBuscar}'`);
+  const nombreLimpio = nombreBuscar.toLowerCase().trim();
+  console.log(`🔍 Buscando producto base: '${nombreLimpio}'`);
   
   // 1. Búsqueda exacta
   let producto = await dbAsync.get(
     `SELECT * FROM productos WHERE LOWER(nombre_producto) = LOWER(?)`,
-    [nombreBuscar]
+    [nombreLimpio]
   );
   
   if (producto) {
-    console.log(`✅ Producto base encontrado (exacto): ${producto.nombre_producto}`);
+    console.log(`✅ Producto encontrado (exacto): ${producto.nombre_producto}`);
     return producto;
   }
   
   // 2. Búsqueda con LIKE
   producto = await dbAsync.get(
     `SELECT * FROM productos WHERE LOWER(nombre_producto) LIKE LOWER(?)`,
-    [`%${nombreBuscar}%`]
+    [`%${nombreLimpio}%`]
   );
   
   if (producto) {
-    console.log(`✅ Producto base encontrado (LIKE): ${producto.nombre_producto}`);
+    console.log(`✅ Producto encontrado (similar): ${producto.nombre_producto}`);
     return producto;
   }
   
-  console.log(`❌ Producto base NO encontrado: '${nombreBuscar}'`);
+  console.log(`❌ Producto NO encontrado: '${nombreLimpio}'`);
   return null;
 }
 
 // ==================== LISTAR VARIANTES DISPONIBLES ====================
-/**
- * Obtiene todas las variantes disponibles de un producto (con stock > 0)
- * @param {number} idProducto - ID del producto base
- * @returns {Promise<Array>} - Array de variantes con stock disponible
- */
 async function listarVariantesProducto(idProducto) {
   const dbAsync = promisifyDb(db);
   
@@ -81,101 +92,198 @@ async function listarVariantesProducto(idProducto) {
   return variantes;
 }
 
-// ==================== EXTRAER MEDIDA DEL TEXTO ====================
+// ==================== EXTRAER CANTIDAD DE PALABRAS ====================
+function extraerCantidadPalabras(palabra) {
+  const p = palabra.toLowerCase().trim();
+  
+  const cantidades = {
+    'cero': 0, 'uno': 1, 'una': 1, 'dos': 2, 'tres': 3, 'cuatro': 4,
+    'cinco': 5, 'seis': 6, 'siete': 7, 'ocho': 8, 'nueve': 9,
+    'diez': 10, 'once': 11, 'doce': 12, 'trece': 13, 'catorce': 14,
+    'quince': 15, 'dieciséis': 16, 'dieciocho': 18, 'diecinueve': 19,
+    'veinte': 20, 'veintiuno': 21, 'treinta': 30, 'cuarenta': 40,
+    'cincuenta': 50, 'sesenta': 60, 'setenta': 70, 'ochenta': 80, 'noventa': 90
+  };
+  
+  return cantidades[p] !== undefined ? cantidades[p] : null;
+}
+
+// ==================== EXTRAER MEDIDA MEJORADO ====================
 /**
- * Extrae medida del texto de voz (ej: "2L", "600ml", "500g")
- * @param {string} texto - Texto de entrada
- * @returns {Object|null} - {cantidad: number, unidad: string} o null
+ * Extrae medida del texto, incluyendo casos sin número
+ * Ej: "1 L", "litro", "un litro", "500ml"
  */
-function extraerMedida(texto) {
+function extraerMedidaConPosicion(texto) {
   const textoLimpio = texto.toLowerCase().trim();
   
-  // Patrones: "2 litros", "600 ml", "2l", "500g", "1 kilo"
-  const patrones = [
-    // Número + espacio + unidad completa
-    /(\d+(?:\.\d+)?)\s*(litros?|lts?|ml|mililitros?|gramos?|gr?|g|kilos?|kg)/i,
-    // Número pegado a unidad
-    /(\d+(?:\.\d+)?)(l|ml|g|kg)/i
-  ];
+  // PATRÓN 1: número + unidad (ej: "1 L", "500ml", "1.5 litros")
+  const patron1 = /(\d+(?:[.,]\d+)?)\s*(?:de\s+)?[,\s]?\s*(litros?|lts?|ml|mililitros?|gramos?|gr?s?|g|kilos?|kg|unidades?)/i;
   
-  for (const patron of patrones) {
-    const match = textoLimpio.match(patron);
-    if (match) {
-      const cantidad = parseFloat(match[1]);
-      let unidad = match[2].toLowerCase();
+  const match1 = textoLimpio.match(patron1);
+  if (match1) {
+    const cantidad = parseFloat(match1[1].replace(',', '.'));
+    const unidad = normalizarUnidad(match1[2].toLowerCase());
+    console.log(`📏 Medida extraída (con número): ${cantidad}${unidad}`);
+    return { cantidad, unidad };
+  }
+  
+  // PATRÓN 2: solo palabra de unidad (ej: "litro", "un litro", "media litro")
+  for (const palabra of PALABRAS_UNIDAD) {
+    const regex = new RegExp(`\\b${palabra}\\b`, 'i');
+    if (regex.test(textoLimpio)) {
+      // Verificar si hay "un" o "una" o "media" antes
+      const patronConArticulo = new RegExp(`(?:un|una|media)?\\s+${palabra}`, 'i');
+      const matchArticulo = textoLimpio.match(patronConArticulo);
       
-      // Normalizar unidades
-      if (['litros', 'litro', 'lts', 'lt', 'l'].includes(unidad)) {
-        unidad = 'L';
-      } else if (['mililitros', 'mililitro', 'ml'].includes(unidad)) {
-        unidad = 'ml';
-      } else if (['kilos', 'kilo', 'kg'].includes(unidad)) {
-        unidad = 'kg';
-      } else if (['gramos', 'gramo', 'gr', 'g'].includes(unidad)) {
-        unidad = 'g';
-      } else if (['unidades', 'unidad', 'un'].includes(unidad)) {
-        unidad = 'unidades';
+      let cantidad = 1;
+      
+      if (matchArticulo) {
+        const articulo = matchArticulo[0].split(/\s+/)[0].toLowerCase();
+        if (articulo === 'media') {
+          cantidad = 0.5;
+        } else if (['un', 'una'].includes(articulo)) {
+          cantidad = 1;
+        }
       }
       
-      console.log(`📏 Medida extraída: ${cantidad}${unidad}`);
+      const unidad = normalizarUnidad(palabra);
+      console.log(`📏 Medida extraída (solo unidad): ${cantidad}${unidad}`);
       return { cantidad, unidad };
     }
-  }
-  
-  // Patrones especiales de texto
-  if (textoLimpio.includes('litro y medio') || textoLimpio.includes('uno y medio')) {
-    return { cantidad: 1.5, unidad: 'L' };
-  }
-  if (textoLimpio.includes('dos litros')) {
-    return { cantidad: 2, unidad: 'L' };
-  }
-  if (textoLimpio.includes('medio litro')) {
-    return { cantidad: 0.5, unidad: 'L' };
   }
   
   return null;
 }
 
-// ==================== BUSCAR VARIANTE POR MEDIDA ====================
+// ==================== NORMALIZAR UNIDAD ====================
+function normalizarUnidad(unidad) {
+  const u = unidad.toLowerCase();
+  
+  if (['litros', 'litro', 'lts', 'lt', 'l'].includes(u)) return 'L';
+  if (['mililitros', 'mililitro', 'ml'].includes(u)) return 'ml';
+  if (['kilos', 'kilo', 'kg'].includes(u)) return 'kg';
+  if (['gramos', 'gramo', 'gr', 'grs', 'g'].includes(u)) return 'g';
+  if (['unidades', 'unidad', 'un', 'una'].includes(u)) return 'unidad';
+  
+  return u;
+}
+
+// ==================== REMOVER MEDIDA DEL TEXTO ====================
 /**
- * Busca una variante específica por cantidad y unidad de medida
- * @param {number} idProducto - ID del producto base
- * @param {number} cantidad - Cantidad (ej: 2, 600, 0.5)
- * @param {string} unidad - Unidad de medida (L, ml, g, kg, unidades)
- * @returns {Promise<Object|null>} - Variante encontrada o null
+ * Remueve COMPLETAMENTE cualquier referencia a medida del texto
  */
+function removerMedidaDelTexto(texto) {
+  let resultado = texto.toLowerCase().trim();
+  
+  // Remover patrón 1: número + unidad (ej: "1 L", "500ml")
+  resultado = resultado.replace(/(\d+(?:[.,]\d+)?)\s*(?:de\s+)?[,\s]?\s*(litros?|lts?|ml|mililitros?|gramos?|gr?s?|g|kilos?|kg|unidades?)/gi, '');
+  
+  // Remover patrón 2: "de litro", "de 1 L", etc
+  resultado = resultado.replace(/\bde\s+(litros?|lts?|ml|mililitros?|gramos?|gr?s?|g|kilos?|kg|unidades?)/gi, '');
+  
+  // Remover palabras de unidad sueltas (ej: "litro" sin número)
+  for (const palabra of PALABRAS_UNIDAD) {
+    const regex = new RegExp(`\\b(?:un|una|media)?\\s*${palabra}\\b`, 'gi');
+    resultado = resultado.replace(regex, '');
+  }
+  
+  // Remover "de" sueltos que quedaron
+  resultado = resultado.replace(/\bde\b/gi, '');
+  
+  // Normalizar espacios y comas
+  resultado = resultado.replace(/[,\s]+/g, ' ').trim();
+  
+  return resultado;
+}
+
+// ==================== LIMPIAR TEXTO ====================
+function limpiarTextoComando(texto) {
+  let textoLimpio = texto.toLowerCase().trim();
+  
+  // Remover signos de puntuación al inicio y final
+  textoLimpio = textoLimpio.replace(/^[¿¡?!,.\s]+/, '').replace(/[?!.\s]+$/, '');
+  
+  // Remover sinónimos de agregar al inicio
+  for (const sinonimo of SINONIMOS_AGREGAR) {
+    const regex = new RegExp(`^${sinonimo}\\s+`, 'i');
+    textoLimpio = textoLimpio.replace(regex, '');
+  }
+  
+  // Remover otras palabras innecesarias
+  const palabrasRemover = ['por favor', 'gracias', 'disculpe', 'disculpa', 'porfa', 'plis'];
+  for (const palabra of palabrasRemover) {
+    const regex = new RegExp(`\\b${palabra}\\b`, 'gi');
+    textoLimpio = textoLimpio.replace(regex, '');
+  }
+  
+  // Limpiar espacios múltiples
+  textoLimpio = textoLimpio.replace(/\s+/g, ' ').trim();
+  
+  return textoLimpio;
+}
+
+// ==================== EXTRAER CANTIDAD INICIAL ====================
+function extraerCantidadInicial(texto) {
+  let cantidad = 1;
+  let textoRestante = texto.toLowerCase().trim();
+  
+  // Patrón 1: número dígito (ej: "2 coca cola")
+  const matchNumero = textoRestante.match(/^(\d+)[\s,.]*(.*)$/);
+  if (matchNumero) {
+    cantidad = parseInt(matchNumero[1]);
+    textoRestante = matchNumero[2].trim();
+    console.log(`🔢 Cantidad (dígito): ${cantidad}`);
+    return { cantidad, textoRestante };
+  }
+  
+  // Patrón 2: palabra numérica (ej: "dos coca cola")
+  const palabras = textoRestante.split(/[\s,]+/);
+  if (palabras.length > 0) {
+    const cantidadPalabra = extraerCantidadPalabras(palabras[0]);
+    if (cantidadPalabra !== null && cantidadPalabra > 0) {
+      cantidad = cantidadPalabra;
+      textoRestante = textoRestante.replace(/^[\w]+[\s,]*/, '').trim();
+      console.log(`🔢 Cantidad (palabra): ${cantidad}`);
+      return { cantidad, textoRestante };
+    }
+  }
+  
+  return { cantidad: 1, textoRestante };
+}
+
+// ==================== BUSCAR VARIANTE POR MEDIDA ====================
 async function buscarVariantePorMedida(idProducto, cantidad, unidad) {
   const dbAsync = promisifyDb(db);
   
-  console.log(`🔍 Buscando variante: ${cantidad}${unidad}`);
+  console.log(`🔍 Buscando variante exacta: ${cantidad}${unidad}`);
   
-  // Convertir a unidades base para comparación
   let cantidadBase = cantidad;
   let unidadBase = unidad;
   
-  // Convertir ml a L si es >= 1000
+  // Conversiones automáticas
   if (unidad === 'ml' && cantidad >= 1000) {
     cantidadBase = cantidad / 1000;
     unidadBase = 'L';
+    console.log(`🔄 Convertido a: ${cantidadBase}${unidadBase}`);
   }
-  // Convertir L a ml si es < 1
   if (unidad === 'L' && cantidad < 1) {
     cantidadBase = cantidad * 1000;
     unidadBase = 'ml';
+    console.log(`🔄 Convertido a: ${cantidadBase}${unidadBase}`);
   }
-  // Convertir g a kg si es >= 1000
   if (unidad === 'g' && cantidad >= 1000) {
     cantidadBase = cantidad / 1000;
     unidadBase = 'kg';
+    console.log(`🔄 Convertido a: ${cantidadBase}${unidadBase}`);
   }
-  // Convertir kg a g si es < 1
   if (unidad === 'kg' && cantidad < 1) {
     cantidadBase = cantidad * 1000;
     unidadBase = 'g';
+    console.log(`🔄 Convertido a: ${cantidadBase}${unidadBase}`);
   }
   
-  // Buscar variante exacta
-  const variante = await dbAsync.get(
+  // Buscar con cantidad base
+  let variante = await dbAsync.get(
     `SELECT 
       v.*,
       p.nombre_producto
@@ -193,9 +301,9 @@ async function buscarVariantePorMedida(idProducto, cantidad, unidad) {
     return variante;
   }
   
-  // Intentar con la unidad original si no encontramos con la convertida
+  // Si no, buscar con cantidad original
   if (cantidadBase !== cantidad || unidadBase !== unidad) {
-    const varianteOriginal = await dbAsync.get(
+    variante = await dbAsync.get(
       `SELECT 
         v.*,
         p.nombre_producto
@@ -208,9 +316,9 @@ async function buscarVariantePorMedida(idProducto, cantidad, unidad) {
       [idProducto, cantidad, unidad]
     );
     
-    if (varianteOriginal) {
-      console.log(`✅ Variante encontrada (original): ${varianteOriginal.etiqueta}`);
-      return varianteOriginal;
+    if (variante) {
+      console.log(`✅ Variante encontrada: ${variante.etiqueta}`);
+      return variante;
     }
   }
   
@@ -218,104 +326,57 @@ async function buscarVariantePorMedida(idProducto, cantidad, unidad) {
   return null;
 }
 
-// ==================== LIMPIAR TEXTO DE COMANDO ====================
-/**
- * Limpia y normaliza el texto del comando de voz
- * @param {string} texto - Texto original del comando
- * @returns {string} - Texto limpio y normalizado
- */
-function limpiarTextoComando(texto) {
-  let textoLimpio = texto.toLowerCase().trim();
-  
-  // Remover signos de puntuación al inicio y final (¿, ?, !, ¡, comas, puntos)
-  textoLimpio = textoLimpio.replace(/^[¿¡?!,.\s]+|[?!,.\s]+$/g, '');
-  
-  // Remover palabras de comando comunes
-  const palabrasRemover = [
-    'agrega', 'agregar', 'añade', 'añadir', 'quiero', 'dame', 
-    'ponme', 'poner', 'vende', 'vender', 'un', 'una', 'uno',
-    'oiga', 'hola', 'por favor', 'gracias', 'disculpe', 'disculpa'
-  ];
-  
-  for (const palabra of palabrasRemover) {
-    const regex = new RegExp(`\\b${palabra}\\b`, 'gi');
-    textoLimpio = textoLimpio.replace(regex, '').trim();
-  }
-  
-  // Convertir números escritos a dígitos
-  const numerosTexto = {
-    'cero': '0', 'uno': '1', 'dos': '2', 'tres': '3', 'cuatro': '4',
-    'cinco': '5', 'seis': '6', 'siete': '7', 'ocho': '8', 'nueve': '9',
-    'diez': '10', 'once': '11', 'doce': '12', 'quince': '15', 'veinte': '20'
-  };
-  
-  for (const [textoNum, digito] of Object.entries(numerosTexto)) {
-    const regex = new RegExp(`\\b${textoNum}\\b`, 'gi');
-    textoLimpio = textoLimpio.replace(regex, digito);
-  }
-  
-  // Limpiar espacios múltiples
-  textoLimpio = textoLimpio.replace(/\s+/g, ' ').trim();
-  
-  return textoLimpio;
-}
-
-// ==================== PROCESAR COMANDO DE VOZ ====================
-/**
- * Procesa un comando de voz y devuelve el producto/variante encontrado
- * @param {string} textoVoz - Texto capturado por reconocimiento de voz
- * @returns {Promise<Object>} - Resultado con producto/variante o error
- */
+// ==================== PROCESAR COMANDO DE VOZ (PRINCIPAL) ====================
 async function procesarComandoVoz(textoVoz) {
   console.log('\n' + '='.repeat(60));
   console.log('🎤 COMANDO DE VOZ RECIBIDO:', textoVoz);
   console.log('='.repeat(60));
   
   try {
-    // 1. Limpiar texto
+    // PASO 1: Limpiar texto
     const textoLimpio = limpiarTextoComando(textoVoz);
     console.log('🧹 Texto limpio:', textoLimpio);
     
-    // 2. Extraer cantidadProductos (cantidad pedida por el cliente)
-    let cantidadProductos = 1;
-    const matchCantidad = textoLimpio.match(/^(\d+)\s+/);
-    if (matchCantidad) {
-      cantidadProductos = parseInt(matchCantidad[1]);
-      console.log(`🔢 Cantidad de productos pedidos: ${cantidadProductos}`);
-    }
+    // PASO 2: Extraer medida del texto
+    const medida = extraerMedidaConPosicion(textoLimpio);
     
-    // 3. Extraer medida del producto (ej: "2L", "600ml")
-    const medida = extraerMedida(textoLimpio);
+    // PASO 3: Remover medida del texto
+    const textoSinMedida = removerMedidaDelTexto(textoLimpio);
+    console.log('📝 Texto sin medida:', textoSinMedida);
     
-    // 4. Extraer nombre del producto (sin la medida ni la cantidad inicial)
-    let nombreProducto = textoLimpio;
-    if (matchCantidad) {
-      nombreProducto = nombreProducto.replace(/^\d+\s+/, '').trim();
-    }
-    if (medida) {
-      // Remover la parte de la medida del nombre
-      nombreProducto = nombreProducto.replace(/\d+(?:\.\d+)?\s*(litros?|lts?|ml|mililitros?|gramos?|gr?|g|kilos?|kg|l)/gi, '').trim();
-    }
+    // PASO 4: Extraer cantidad inicial
+    const { cantidad: cantidadProductos, textoRestante } = extraerCantidadInicial(textoSinMedida);
+    
+    // PASO 5: Lo que queda es el nombre del producto
+    let nombreProducto = textoRestante
+      .replace(/[,.\s]+/g, ' ')  // Normalizar espacios
+      .trim();
     
     console.log(`📦 Nombre producto extraído: '${nombreProducto}'`);
+    console.log(`🛒 Cantidad pedida: ${cantidadProductos}`);
+    if (medida) {
+      console.log(`📏 Medida especificada: ${medida.cantidad}${medida.unidad}`);
+    }
     
-    // 5. Buscar producto base
+    // PASO 6: Buscar producto base
     const productoBase = await buscarProductoBase(nombreProducto);
     
     if (!productoBase) {
       return {
         exito: false,
-        mensaje: `No se encontró el producto "${nombreProducto}"`,
+        mensaje: `No encontré el producto "${nombreProducto}". ¿Puedes decir el nombre completo?`,
         textoReconocido: textoVoz
       };
     }
     
-    // 6. Verificar si el producto usa variantes
+    console.log(`✅ Producto encontrado: ${productoBase.nombre_producto}`);
+    
+    // PASO 7: Verificar si usa variantes
     if (!productoBase.usa_variantes) {
-      // Producto sin variantes - retornar directamente
-      console.log(`✅ Producto sin variantes encontrado`);
+      // Producto simple sin variantes
       return {
         exito: true,
+        tipo: 'producto_simple',
         producto: {
           id_producto: productoBase.id_producto,
           nombre: productoBase.nombre_producto,
@@ -327,9 +388,10 @@ async function procesarComandoVoz(textoVoz) {
       };
     }
     
-    // 7. Producto con variantes - verificar si se especificó medida
+    // PASO 8: Producto con variantes
+    
+    // 8a. SI ESPECIFICÓ MEDIDA - buscar variante exacta
     if (medida) {
-      // Se especificó medida - buscar variante exacta
       const variante = await buscarVariantePorMedida(
         productoBase.id_producto,
         medida.cantidad,
@@ -337,9 +399,9 @@ async function procesarComandoVoz(textoVoz) {
       );
       
       if (variante) {
-        console.log(`✅ Variante específica encontrada`);
         return {
           exito: true,
+          tipo: 'variante_exacta',
           producto: {
             id_producto: productoBase.id_producto,
             id_variante: variante.id_variante,
@@ -350,33 +412,35 @@ async function procesarComandoVoz(textoVoz) {
           cantidad: cantidadProductos,
           textoReconocido: textoVoz
         };
-      } else {
-        // Medida especificada pero no encontrada
-        return {
-          exito: false,
-          mensaje: `No se encontró "${productoBase.nombre_producto}" en tamaño ${medida.cantidad}${medida.unidad}`,
-          textoReconocido: textoVoz
-        };
       }
+      // Medida especificada pero no encontrada
+      const variantes = await listarVariantesProducto(productoBase.id_producto);
+      const opciones = variantes.map(v => `${v.cantidad_valor}${v.unidad_medida}`).join(', ');
+      return {
+        exito: false,
+        mensaje: `No tengo "${productoBase.nombre_producto}" de ${medida.cantidad}${medida.unidad}. Tengo: ${opciones}`,
+        textoReconocido: textoVoz
+      };
     }
     
-    // 8. No se especificó medida - listar variantes disponibles
+    // 8b. NO ESPECIFICÓ MEDIDA - obtener variantes disponibles
     const variantes = await listarVariantesProducto(productoBase.id_producto);
     
     if (variantes.length === 0) {
       return {
         exito: false,
-        mensaje: `"${productoBase.nombre_producto}" no tiene variantes disponibles en stock`,
+        mensaje: `"${productoBase.nombre_producto}" no tiene stock disponible`,
         textoReconocido: textoVoz
       };
     }
     
     if (variantes.length === 1) {
-      // Solo una variante disponible - seleccionarla automáticamente
+      // Una sola variante - agregar directamente
       const variante = variantes[0];
-      console.log(`✅ Solo una variante disponible - selección automática`);
+      console.log(`✅ Una sola variante disponible`);
       return {
         exito: true,
+        tipo: 'una_variante',
         producto: {
           id_producto: productoBase.id_producto,
           id_variante: variante.id_variante,
@@ -389,10 +453,11 @@ async function procesarComandoVoz(textoVoz) {
       };
     }
     
-    // 9. Múltiples variantes - requiere selección manual
-    console.log(`⚠️ Múltiples variantes disponibles - requiere selección`);
+    // Múltiples variantes - abrir modal para seleccionar
+    console.log(`⚠️ Múltiples variantes - necesita selección`);
     return {
       exito: true,
+      tipo: 'requiere_seleccion',
       requiere_variante: true,
       producto: {
         id_producto: productoBase.id_producto,
@@ -411,10 +476,11 @@ async function procesarComandoVoz(textoVoz) {
     };
     
   } catch (error) {
-    console.error('❌ Error procesando comando de voz:', error);
+    console.error('❌ Error:', error);
     return {
       exito: false,
-      mensaje: 'Error al procesar el comando de voz',
+      tipo: 'error',
+      mensaje: 'Error al procesar el comando',
       error: error.message,
       textoReconocido: textoVoz
     };
@@ -426,6 +492,12 @@ module.exports = {
   buscarProductoBase,
   listarVariantesProducto,
   buscarVariantePorMedida,
-  extraerMedida,
-  limpiarTextoComando
+  extraerMedidaConPosicion,
+  removerMedidaDelTexto,
+  extraerCantidadInicial,
+  extraerCantidadPalabras,
+  limpiarTextoComando,
+  normalizarUnidad,
+  SINONIMOS_AGREGAR,
+  PALABRAS_UNIDAD
 };
