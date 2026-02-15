@@ -108,7 +108,7 @@ export default function Sidebar() {
             <div className="text-3xl">🛒</div>
             <div>
               <h1 className="text-xl font-bold">Caja Ágil</h1>
-              <p className="text-xs text-amber-100">Sistema POS</p>
+              <p className="text-xs text-amber-100">Sistema de ventas</p>
             </div>
           </div>
         </div>
